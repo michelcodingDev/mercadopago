@@ -7,7 +7,9 @@ use Illuminate\Http\Request;
 use MercadoPago\MercadoPagoConfig;
 use MercadoPago\Client\Payment\PaymentClient;
 use App\Models\Payment;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use League\Uri\Http;
 
 class PaymentController extends Controller
 {
@@ -63,35 +65,97 @@ class PaymentController extends Controller
             ];
 
             // PIX
-            if($request->method == "pix"){
+            if ($request->method == "pix") {
 
                 $update['pix_qr_code'] =
-                $payment->point_of_interaction->transaction_data->qr_code;
+                    $payment->point_of_interaction->transaction_data->qr_code;
 
                 $update['pix_qr_base64'] =
-                $payment->point_of_interaction->transaction_data->qr_code_base64;
-
+                    $payment->point_of_interaction->transaction_data->qr_code_base64;
             }
 
             // BOLETO
-            if($request->method == "bolbradesco"){
+            if ($request->method == "bolbradesco") {
 
                 $update['boleto_url'] =
-                $payment->transaction_details->external_resource_url;
-
+                    $payment->transaction_details->external_resource_url;
             }
 
             $paymentLocal->update($update);
 
             return response()->json($paymentLocal);
-
-        } catch(\Exception $e){
+        } catch (\Exception $e) {
 
             return response()->json([
-                "error"=>true,
-                "message"=>$e->getMessage()
-            ],500);
-
+                "error" => true,
+                "message" => $e->getMessage()
+            ], 500);
         }
-
     }
+
+    public function webhook(Request $request)
+    {
+
+        try {
+
+            MercadoPagoConfig::setAccessToken(env('MP_ACCESS_TOKEN'));
+
+            if (!isset($request->data['id'])) {
+                return response()->json(['ignored' => true]);
+            }
+
+            $client = new PaymentClient();
+
+            $mpPayment = $client->get($request->data['id']);
+
+            $payment = Payment::where(
+                'external_id',
+                $mpPayment->external_reference
+            )->first();
+
+            if (!$payment) {
+                return response()->json(['not_found' => true]);
+            }
+
+            $payment->update([
+                'status' => $mpPayment->status
+            ]);
+
+            // Notificar sistema
+            $this->notifySystem($payment);
+
+            return response()->json(['success' => true]);
+        } catch (\Exception $e) {
+
+            Log::error($e->getMessage());
+
+            return response()->json(['error' => true], 500);
+        }
+    }
+
+    private function notifySystem($payment)
+    {
+
+        try {
+
+            $endpoints = [
+
+                "https://sistema1.com/api/payment/confirm",
+                "https://sistema2.com/api/payment/confirm"
+
+            ];
+
+            foreach ($endpoints as $url) {
+
+                \Http::post($url, [
+                    "payment_id" => $payment->id,
+                    "status" => $payment->status,
+                    "amount" => $payment->amount
+                ]);
+            }
+        } catch (\Exception $e) {
+
+            Log::error("Erro notificando sistema");
+        }
+    }
+}
